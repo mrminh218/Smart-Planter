@@ -1,5 +1,6 @@
 #include "Motors.h"
 #include "Config.h"
+#include <Arduino.h>
 
 void initMotors() {
     pinMode(IN1, OUTPUT);
@@ -10,22 +11,27 @@ void initMotors() {
 }
 
 void moveForward() {
-    digitalWrite(IN1, HIGH); digitalWrite(IN2, LOW);
-    digitalWrite(IN3, HIGH); digitalWrite(IN4, LOW);
+    analogWrite(IN1, MOTOR_SPEED); analogWrite(IN2, 0);
+    analogWrite(IN3, MOTOR_SPEED); analogWrite(IN4, 0);
 }
+
 void moveBackward() {
-    digitalWrite(IN1, LOW); digitalWrite(IN2, HIGH);
-    digitalWrite(IN3, LOW); digitalWrite(IN4, HIGH);
+    analogWrite(IN1, 0); analogWrite(IN2, MOTOR_SPEED);
+    analogWrite(IN3, 0); analogWrite(IN4, MOTOR_SPEED);
 }
+
 void turnLeft() {
-    digitalWrite(IN1, LOW); digitalWrite(IN2, HIGH);
-    digitalWrite(IN3, HIGH); digitalWrite(IN4, LOW);
+    analogWrite(IN1, 0); analogWrite(IN2, MOTOR_SPEED);
+    analogWrite(IN3, MOTOR_SPEED); analogWrite(IN4, 0);
 }
+
 void turnRight() {
-    digitalWrite(IN1, HIGH); digitalWrite(IN2, LOW);
-    digitalWrite(IN3, LOW); digitalWrite(IN4, HIGH);
+    analogWrite(IN1, MOTOR_SPEED); analogWrite(IN2, 0);
+    analogWrite(IN3, 0); analogWrite(IN4, MOTOR_SPEED);
 }
+
 void stopMotors() {
-    digitalWrite(IN1, LOW); digitalWrite(IN2, LOW);
-    digitalWrite(IN3, LOW); digitalWrite(IN4, LOW);
+    // Dùng analogWrite(0) để ép Timer của ESP32 ngắt hoàn toàn xung PWM
+    analogWrite(IN1, 0); analogWrite(IN2, 0);
+    analogWrite(IN3, 0); analogWrite(IN4, 0);
 }

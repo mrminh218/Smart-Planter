@@ -9,5 +9,6 @@ extern String currentCommand;
 
 void initFirebase();
 void TaskFirebase(void *pvParameters);
+void hardResetWiFi();
 
 #endif

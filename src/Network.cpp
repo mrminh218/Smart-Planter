@@ -8,8 +8,11 @@
 #define API_KEY "AIzaSyDD8esyJlzbqmBA-WArsBJ2Lu3SBRZw-a0"
 #define DATABASE_URL "https://smartplanter-controller-default-rtdb.asia-southeast1.firebasedatabase.app"
 
+// Khai báo 3 đối tượng Firebase: 1 để gửi/nhận Data, 2 để lắng nghe Stream (Non-blocking)
 FirebaseData fbdo;
-FirebaseData stream;
+FirebaseData streamCmd;
+FirebaseData streamPing;
+
 FirebaseAuth auth;
 FirebaseConfig config;
 
@@ -22,15 +25,31 @@ float lastSentHum = -999.0;
 int lastSentSoil = -999;
 bool isFirebaseInitialized = false;
 
-// Đưa WiFiManager ra làm biến toàn cục để không bị hủy khi Task chạy lại
+// Biến phục vụ Ping/Pong & Failsafe
+String pendingPing = "";
+bool hasNewPing = false;
+unsigned long lastPingTime = 0; 
+
+unsigned long lastHeartbeatTime = 0;
+long heartbeatCount = 0;
+
 WiFiManager wm; 
 
-void streamCallback(FirebaseStream data) {
+// --- CALLBACK 1: LẮNG NGHE LỆNH ĐIỀU KHIỂN ---
+void cmdStreamCallback(FirebaseStream data) {
     if (data.dataType() == "string") {
         currentCommand = data.stringData();
-        Serial.print("[MẠNG] Nhận lệnh từ App: ");
+        Serial.print("[MẠNG] Lệnh điều khiển: ");
         Serial.println(currentCommand);
     }
+}
+
+// --- CALLBACK 2: LẮNG NGHE PING TỪ APP ---
+void pingStreamCallback(FirebaseStream data) {
+    // Lưu lại timestamp của App dưới dạng String để tránh tràn bộ nhớ int của ESP32
+    pendingPing = data.stringData(); 
+    hasNewPing = true;
+    lastPingTime = millis(); // Reset đồng hồ Failsafe
 }
 
 void streamTimeoutCallback(bool timeout) {
@@ -39,16 +58,10 @@ void streamTimeoutCallback(bool timeout) {
 
 void initFirebase() {
     Serial.println("[MẠNG] Khởi tạo trình quản lý WiFi Non-Blocking...");
-    
-    // --- CẤU HÌNH NON-BLOCKING CHO WIFIMANAGER ---
     wm.setConfigPortalBlocking(false); 
-    
-    // TỐI ƯU GIAO DIỆN (Tắt bớt các trang thừa để Web server chạy nhẹ hơn)
-    wm.setCustomHeadElement("<style>body{background-color: #2E312D; color: #E2E3DD;}</style>"); // Thêm màu nền Dark Mode cực ngầu!
+    wm.setCustomHeadElement("<style>body{background-color: #2E312D; color: #E2E3DD;}</style>"); 
     std::vector<const char *> menu = {"wifi", "info", "restart"};
     wm.setMenu(menu);
-
-    // CHỈ CHỜ 10 GIÂY THAY VÌ 30 GIÂY (Để robot phản hồi nhanh hơn)
     wm.setConnectTimeout(10); 
     
     if(wm.autoConnect("Smart-Plant-Setup")) {
@@ -60,22 +73,21 @@ void initFirebase() {
 
 void TaskFirebase(void *pvParameters) {
     for (;;) {
-        // --- 1. XỬ LÝ WIFIMANAGER LÀ ƯU TIÊN SỐ 1 KHI CHƯA CÓ MẠNG ---
+        // --- 1. NUÔI WIFIMANAGER KHI RỚT MẠNG ---
         if (WiFi.status() != WL_CONNECTED) {
-            wm.process(); // Nuôi Web Server
-            
+            wm.process(); 
             isFirebaseInitialized = false;
+            
+            // Nếu mất WiFi, đưa xe về chế độ an toàn
             if (currentCommand != "AUTO" && currentCommand != "STOP") {
                 currentCommand = "AUTO"; 
             }
-            
-            // DELAY NGẮN NHƯNG DÙNG YIELD: yield() giúp ESP32 xử lý nền các tác vụ WiFi một cách mượt mà nhất
             vTaskDelay(pdMS_TO_TICKS(10)); 
             yield(); 
-            continue; // BỎ QUA TOÀN BỘ PHẦN DƯỚI ĐỂ TẬP TRUNG CHẠY WEB SERVER
+            continue; 
         }
 
-        // --- 2. KHI ĐÃ CÓ MẠNG THÌ SETUP FIREBASE ---
+        // --- 2. KHỞI TẠO FIREBASE & CÁC TÍNH NĂNG MỚI ---
         if (WiFi.status() == WL_CONNECTED && !isFirebaseInitialized) {
             config.api_key = API_KEY;
             config.database_url = DATABASE_URL;
@@ -86,15 +98,51 @@ void TaskFirebase(void *pvParameters) {
             Firebase.begin(&config, &auth);
             Firebase.reconnectWiFi(true);
 
-            if (Firebase.RTDB.beginStream(&stream, "/robot/command")) {
-                Firebase.RTDB.setStreamCallback(&stream, streamCallback, streamTimeoutCallback);
-                isFirebaseInitialized = true;
-                Serial.println("[FIREBASE] HỆ THỐNG ĐỒNG BỘ ĐÃ SẴN SÀNG!");
+            // [NÂNG CẤP A] HỆ THỐNG PRESENCE ("DI CHÚC" KẾT NỐI)
+            if (millis() - lastHeartbeatTime > 5000) {
+                Firebase.RTDB.setInt(&fbdo, "/status/heartbeat", heartbeatCount);
+                heartbeatCount++;
+                if (heartbeatCount > 999) heartbeatCount = 0; // Reset về 0, không bao giờ lo tràn hay tốn băng thông!
+                lastHeartbeatTime = millis();
             }
+
+            // [NÂNG CẤP B] ĐĂNG KÝ 2 LUỒNG LẮNG NGHE (LỆNH & PING)
+            if (Firebase.RTDB.beginStream(&streamCmd, "/robot/command")) {
+                Firebase.RTDB.setStreamCallback(&streamCmd, cmdStreamCallback, streamTimeoutCallback);
+            }
+            if (Firebase.RTDB.beginStream(&streamPing, "/robot/ping")) {
+                Firebase.RTDB.setStreamCallback(&streamPing, pingStreamCallback, streamTimeoutCallback);
+            }
+            
+            isFirebaseInitialized = true;
+            Serial.println("[FIREBASE] HỆ THỐNG ĐỒNG BỘ ĐÃ SẴN SÀNG!");
+            lastPingTime = millis(); // Khởi tạo mốc an toàn
         }
 
-        // --- 3. ĐẨY DỮ LIỆU ---
+        // --- 3. LOGIC CHẠY XUYÊN SUỐT ---
         if (isFirebaseInitialized && Firebase.ready()) {
+            if (millis() - lastHeartbeatTime > 10000) {
+                Firebase.RTDB.setInt(&fbdo, "/status/heartbeat", heartbeatCount);
+                heartbeatCount++;
+                if (heartbeatCount > 999) heartbeatCount = 0;
+                lastHeartbeatTime = millis();
+            }
+            // [NÂNG CẤP C] DỘI PING (PONG)
+            if (hasNewPing) {
+                Firebase.RTDB.setString(&fbdo, "/robot/pong", pendingPing);
+                hasNewPing = false;
+            }
+
+            // [NÂNG CẤP D] BẢO VỆ NGẮT KẾT NỐI (FAILSAFE)
+            // App gửi Ping mỗi 3 giây. Nếu 5 giây không thấy Ping (App sập / WiFi nhiễu), tự động đạp phanh!
+            if (currentCommand != "AUTO" && currentCommand != "STOP") {
+                if (millis() - lastPingTime > 5000) {
+                    currentCommand = "STOP";
+                    Serial.println("!!! [FAILSAFE] MẤT TÍN HIỆU TỪ APP. XE TỰ ĐỘNG PHANH GẤP !!!");
+                }
+            }
+
+            // ĐẨY DỮ LIỆU CẢM BIẾN (DELTA THRESHOLD NHƯ CŨ)
             SensorData safeSd;
             if (xSemaphoreTake(dataMutex, portMAX_DELAY)) {
                 safeSd = sd;
@@ -115,7 +163,15 @@ void TaskFirebase(void *pvParameters) {
             }
         }
 
-        // Khi mạng ổn định, delay dài hơn để tiết kiệm CPU
-        vTaskDelay(pdMS_TO_TICKS(500)); 
+        // Tối ưu: Giảm Delay từ 500ms xuống 100ms để Echo Ping mượt hơn, độ trễ tay cầm thấp nhất có thể.
+        vTaskDelay(pdMS_TO_TICKS(100)); 
     }
+}
+
+void hardResetWiFi() {
+    Serial.println("!!! [MẠNG] Đang xóa bộ nhớ WiFi...");
+    wm.resetSettings(); 
+    delay(1000);
+    Serial.println("!!! [MẠNG] Khởi động lại hệ thống...");
+    ESP.restart();      
 }

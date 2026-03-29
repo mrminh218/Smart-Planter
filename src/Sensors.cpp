@@ -7,9 +7,11 @@ unsigned long lastDHTRead = 0;
 
 void initSensors() {
     dht.begin();
+    pinMode(BOOT_PIN, INPUT_PULLUP);
     pinMode(TOUCH_PIN, INPUT);
-    pinMode(CLIFF_L, INPUT);
-    pinMode(CLIFF_R, INPUT);
+    pinMode(TOUCH_PIN_2, INPUT);
+    pinMode(CLIFF_FRONT, INPUT);
+    pinMode(CLIFF_BACK, INPUT);
 }
 
 // --- HÀM LỌC NHIỄU ADC (ĐÃ TỐI ƯU HIỆU NĂNG) ---
@@ -17,22 +19,25 @@ int readSmoothed(int pin) {
     long sum = 0;
     for (int i = 0; i < 15; i++) { 
         sum += analogRead(pin);
-        // Đã xóa bỏ delay(2) ở đây. 15 lần đọc giờ chỉ tốn ~0.15ms thay vì 30ms!
     }
     return sum / 15; 
 }
 
 void readAllSensors(SensorData &data) {
+    // Read BOOT button
+    data.isBootPressed = (digitalRead(BOOT_PIN) == LOW);
+
     // 1. Digital Sensors
-    data.isTouched = digitalRead(TOUCH_PIN);
-    data.isCliffL = digitalRead(CLIFF_L);
-    data.isCliffR = digitalRead(CLIFF_R);
+    bool touch1 = digitalRead(TOUCH_PIN);
+    bool touch2 = digitalRead(TOUCH_PIN_2);
+
+    data.isTouched = (touch1 == HIGH || touch2 == HIGH) ? HIGH : LOW;
+    
+    data.isCliffFront = digitalRead(CLIFF_FRONT);
+    data.isCliffBack = digitalRead(CLIFF_BACK);
 
     // 2. Analog Sensors (Đất) - Cũng dùng lọc nhiễu cho độ ẩm đất luôn để số % không bị nhảy lung tung
     int soilRaw = readSmoothed(SOIL_PIN);
-    // data.soilPercent = map(soilRaw, 4095, 1500, 0, 100);
-    // data.soilPercent = constrain(data.soilPercent, 0, 100);
-    // Cập nhật dải giá trị CHUẨN: Khô (Không khí) = 2660 | Ướt (Ngập nước) = 820
     data.soilPercent = map(soilRaw, 2370, 760, 0, 100);
     data.soilPercent = constrain(data.soilPercent, 0, 100);
 

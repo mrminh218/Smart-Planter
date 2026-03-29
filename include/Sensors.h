@@ -8,7 +8,8 @@ struct SensorData {
     int soilPercent;
     int ldrL, ldrC, ldrR;
     bool isTouched;
-    bool isCliffL, isCliffR;
+    bool isCliffFront, isCliffBack; // Cập nhật tên biến
+    bool isBootPressed;
 };
 
 void initSensors();
